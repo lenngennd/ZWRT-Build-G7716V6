@@ -83,8 +83,7 @@ ZWRT-Build/
 
 | 默认 | input | Profile | 机型 | 产物 |
 |:---:|---|---|---|---|
-| ✅ | `dev_zte_g7716V6` | `zte_g7716V6` |ZX279133 (双核)
-1G / 256M SPI-NAND	10G PON + 1× 2.5G (ZX279201+ZX279051) + 3× 1G + 双 USB + Wi-Fi 7 (QCN9274) + zte-fttrd | sysupgrade + itb |
+| ✅ | `dev_zte_g7716V6` | `zte_g7716V6` |ZX279133 (双核)1G / 256M SPI-NAND	10G PON + 1× 2.5G (ZX279201+ZX279051) + 3× 1G + 双 USB + Wi-Fi 7 (QCN9274) + zte-fttrd | sysupgrade + itb |
 | | `dev_star_sg350h` | `star_sg350h` | STAR SG350H<br>*兼容 SG351 / SG350 v1.1* | sysupgrade + itb |
 | | `dev_zte_g7615` | `zte_g7615` | ZTE ZXHN G7615<br>*上游已恢复 PCIe/Wi-Fi 与 sysupgrade，测试/未实机验证* | sysupgrade + itb |
 | | `dev_zte_f7005mv3` | `zte_f7005mv3` | ZTE ZXHN F7005MV3 | sysupgrade + itb |
