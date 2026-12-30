@@ -9,7 +9,7 @@ on:
   #   每天 21:07        '7 21 * * *'
   #   每 3 天           '7 21 */3 * *'
   #   每周一 21:07      '7 21 * * 1'
-  # 定时跑时用的是下面「默认被选中」的四台机型
+  # 定时跑时用的是下面「默认被选中」的机型（G7716V6）
   schedule:
     - cron: '7 21 * * *'
       timezone: "Asia/Shanghai"
@@ -17,24 +17,28 @@ on:
       timezone: "Asia/Shanghai"
   workflow_dispatch:
     inputs:
-      # ---------- 默认勾选：这四台一次全编 ----------
+      # ---------- 默认勾选：G7716V6 ----------
+      dev_zte_g7716v6:
+        description: 'G7716V6'
+        type: boolean
+        default: true
+      # ---------- 其他机型 ----------
       dev_star_sg350h:
         description: 'SG350H'
         type: boolean
-        default: true
+        default: false
       dev_zte_g7615:
         description: 'G7615'
         type: boolean
-        default: true
+        default: false
       dev_zte_f7005mv3:
         description: 'F7005MV3'
         type: boolean
-        default: true
+        default: false
       dev_zte_g7615av5:
         description: 'G7615AV5'
         type: boolean
-        default: true
-      # ---------- 其他光猫 ----------
+        default: false
       dev_zte_f7005tv3:
         description: 'F7005TV3'
         type: boolean
@@ -117,8 +121,8 @@ concurrency:
 
 jobs:
   # 先把勾选的机型汇总成一个矩阵
-  #   定时触发（inputs 全空）→ 回落到默认四台
-  #   手动触发但一个都没勾 → 直接报错，不再偷偷编默认四台
+  #   定时触发（inputs 全空）→ 回落到默认机型（zte_g7716v6）
+  #   手动触发但一个都没勾 → 直接报错，不再偷偷编默认机型
   prepare:
     name: 汇总机型
     runs-on: ubuntu-22.04
@@ -133,6 +137,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           RUN_NUMBER: ${{ github.run_number }}
+          D0: ${{ inputs.dev_zte_g7716v6 }}
           D1: ${{ inputs.dev_star_sg350h }}
           D2: ${{ inputs.dev_zte_f7005tv3 }}
           D3: ${{ inputs.dev_zte_f7005mv3 }}
@@ -153,6 +158,7 @@ jobs:
         run: |
           set -euo pipefail
           list=""
+          [ "$D0"  = "true" ] && list="$list zte_g7716v6"
           [ "$D1"  = "true" ] && list="$list star_sg350h"
           [ "$D2"  = "true" ] && list="$list zte_f7005tv3"
           [ "$D3"  = "true" ] && list="$list zte_f7005mv3"
@@ -171,13 +177,13 @@ jobs:
           [ "$D16" = "true" ] && list="$list zte_f7615mv3"
           [ "$D17" = "true" ] && list="$list zte_f7615mv30"
 
-          # 回落只对定时触发生效：手动触发全不勾是「没想好」，不是「要默认四台」
+          # 回落只对定时触发生效：手动触发全不勾是「没想好」，不是「要默认机型」
           if [ -z "${list// /}" ]; then
             if [ "$EVENT" = "schedule" ]; then
-              list="star_sg350h zte_g7615 zte_f7005mv3 zte_g7615av5"
-              echo "[i] 定时触发，使用默认四台"
+              list="zte_g7716v6"
+              echo "[i] 定时触发，使用默认机型 zte_g7716v6"
             else
-              echo "::error::一个机型都没勾。手动触发必须至少选一台（定时触发才会自动用默认四台）"
+              echo "::error::一个机型都没勾。手动触发必须至少选一台（定时触发才会自动用默认机型）"
               exit 1
             fi
           fi
@@ -705,7 +711,10 @@ jobs:
                 *)                       echo "- \`$(basename "$f")\`" ;;
               esac
             done
-            # G7615 V1 上游已恢复 PCIe/Wi-Fi 与 sysupgrade，但上游仍标注测试/未实机验证
+            if [ "${DEVICE}" = "zte_g7716v6" ]; then
+              echo
+              echo "> **G7716V6 注意**：当前为 \`zte_g7716v6\`（ZX279133 双核 / 1G RAM + 256M SPI-NAND），刷写前请先核对上游驱动支持状态与分区/刷机方式，并保留原厂固件备份。"
+            fi
             if [ "${DEVICE}" = "zte_g7615" ]; then
               echo
               echo "> **G7615 V1 注意**：上游 \`next\` 已恢复 G7615 V1 的 PCIe/Wi-Fi 与 \`sysupgrade.bin\` 产出，修复了冷启动 PCIe AXI hang、WAN DHCP/端口同步与 PVT hwmon，并默认装配原生 MT7916 Wi-Fi（mt76）与 zte-meshd。上游目前仍将其标注为测试/未实机验证机型，刷机前请确认能自行救砖并保留原厂固件备份。"
@@ -744,7 +753,7 @@ jobs:
         with:
           # Latest 全局只有一个，多机型都抢会互相顶掉；
           # 只让主力机型做 Latest，其余照常发但不占标记
-          make_latest: ${{ matrix.device == 'star_sg350h' }}
+          make_latest: ${{ matrix.device == 'zte_g7716v6' }}
           tag_name: ${{ matrix.device }}-${{ steps.collect.outputs.date }}
           name: ${{ matrix.device }} ${{ steps.collect.outputs.date }}
           files: /mnt/wrt/repo/upload/*
@@ -854,4 +863,3 @@ jobs:
           done
 
           echo "[OK] 清理完成"
-
