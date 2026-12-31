@@ -255,22 +255,61 @@ jobs:
 
       - name: 拉取上游源码到 /mnt
         id: upstream
+        shell: bash
         run: |
           set -euo pipefail
-          rm -rf "$BUILD_DIR/repo"
+
+          REPO_URL="https://github.com/${UPSTREAM_REPO}.git"
+          WORKDIR="$BUILD_DIR/repo"
+
           echo "[i] 上游: ${UPSTREAM_REPO} @ ${UPSTREAM_REF}"
-          git clone --filter=blob:none --no-checkout \
-            "https://github.com/${UPSTREAM_REPO}.git" "$BUILD_DIR/repo"
-          cd "$BUILD_DIR/repo"
-          if ! git checkout "$UPSTREAM_REF" 2>/dev/null; then
-            echo "[i] 本地没有 ${UPSTREAM_REF}，改从远端直接取"
-            git fetch origin "$UPSTREAM_REF"
-            git checkout --detach FETCH_HEAD
+
+          rm -rf "$WORKDIR"
+          mkdir -p "$WORKDIR"
+          cd "$WORKDIR"
+
+          git init
+          git remote add origin "$REPO_URL"
+
+          echo "[i] 检查上游远程分支..."
+          if ! git ls-remote --exit-code origin \
+              "refs/heads/${UPSTREAM_REF}" > /tmp/upstream-ref.txt; then
+            echo "::error::上游分支不存在或无法访问：${UPSTREAM_REPO}/${UPSTREAM_REF}"
+            echo "[i] 当前上游可用分支："
+            git ls-remote --heads origin || true
+            echo "::error::请检查仓库、分支名称，或 GitHub 仓库变量 UPSTREAM_REF"
+            exit 1
           fi
+
+          UPSTREAM_SHA=$(awk 'NR==1 {print $1}' /tmp/upstream-ref.txt)
+          if [[ ! "$UPSTREAM_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::无法获取有效的上游提交 SHA"
+            exit 1
+          fi
+
+          echo "[i] 上游提交: ${UPSTREAM_SHA}"
+
+          git fetch --no-tags --filter=blob:none origin \
+            "+refs/heads/${UPSTREAM_REF}:refs/remotes/origin/build-upstream"
+
+          git checkout --detach "$UPSTREAM_SHA"
+
+          ACTUAL_SHA=$(git rev-parse HEAD)
+          if [ "$ACTUAL_SHA" != "$UPSTREAM_SHA" ]; then
+            echo "::error::上游提交校验失败"
+            exit 1
+          fi
+
           SHORT_SHA=$(git rev-parse --short=12 HEAD)
           echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
-          mkdir -p "$BUILD_DIR/repo/dl" "$BUILD_DIR/repo/.ccache"
-          echo "commit: $(git log -1 --pretty='%h %s')"
+          echo "full_sha=${ACTUAL_SHA}" >> "$GITHUB_OUTPUT"
+
+          mkdir -p "$WORKDIR/dl" "$WORKDIR/.ccache"
+
+          echo "[OK] 上游源码获取成功"
+          echo "[i] 分支: ${UPSTREAM_REF}"
+          echo "[i] SHA: ${ACTUAL_SHA}"
+          echo "[i] 提交: $(git log -1 --pretty='%h %s')"
 
       - name: 拷入构建配置文件
         run: |
