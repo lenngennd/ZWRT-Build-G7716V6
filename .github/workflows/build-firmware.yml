@@ -202,7 +202,6 @@ jobs:
   build:
     name: ${{ matrix.device }}
     needs: prepare
-    # 保险：机型列表为空时不跑（prepare 已在手动全不勾时 exit 1）
     if: ${{ needs.prepare.outputs.count != '0' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 350
@@ -220,7 +219,6 @@ jobs:
       TZ: Asia/Shanghai
       UPSTREAM_REPO: fxfall/ZWRT
       UPSTREAM_REF: ${{ inputs.upstream_ref || vars.UPSTREAM_REF || 'next' }}
-      # ccache 加速：按内容校验编译器，避免每次 runner 重建工具链导致 mtime 变化使缓存失效
       CCACHE_COMPILERCHECK: content
       CCACHE_SLOPPINESS: file_macro,locale,time_macros
       CCACHE_MAXSIZE: 3G
@@ -232,8 +230,6 @@ jobs:
           sudo chown -R "$USER:$USER" "$BUILD_DIR"
           df -h / /mnt
 
-      # 可选保险：根分区只有 14G 的 runner 上先腾空预装 SDK。
-      # 不要动 /opt/hostedtoolcache —— 后面 upload-artifact 的 node 在那里。
       - name: 清理预装 SDK（可选）
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
@@ -252,7 +248,7 @@ jobs:
           sudo timedatectl set-timezone Asia/Shanghai
 
       - name: 检出构建配置仓库
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           path: cfg
           fetch-depth: 1
@@ -263,8 +259,6 @@ jobs:
           set -euo pipefail
           rm -rf "$BUILD_DIR/repo"
           echo "[i] 上游: ${UPSTREAM_REPO} @ ${UPSTREAM_REF}"
-          # 部分克隆：不下载历史 blob，只拉提交树，checkout 时按需取文件。
-          # 上游完整历史 2~4G，这一步能省 2~5 分钟，且任意 ref/commit 仍可 checkout。
           git clone --filter=blob:none --no-checkout \
             "https://github.com/${UPSTREAM_REPO}.git" "$BUILD_DIR/repo"
           cd "$BUILD_DIR/repo"
@@ -310,28 +304,21 @@ jobs:
 
       - name: 恢复 dl + ccache 共享缓存
         if: ${{ !inputs.check_only }}
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: |
             /mnt/wrt/repo/dl
             /mnt/wrt/repo/.ccache
-          # 所有并行机型共用一份缓存：key 带 run_id + run_attempt，每次运行写入新版本，
-          # 仅首个机型在构建成功后保存，cleanup 只保留最近 1 份，避免顶到 10G 仓库缓存上限。
           key: zwrt-shared-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             zwrt-shared-
 
-      # 必须排在写 .config 之前：luci 等包只有 feeds 装好后才会进入包索引
       - name: 更新 feeds
         run: |
           set -euo pipefail
           cd "$BUILD_DIR/repo"
           ./scripts/feeds update -a
           ./scripts/feeds install -a
-
-          # feeds install 会把包软链平铺到 package/feeds/<feed>/<包名>，
-          # 只做数量级校验，避免依赖具体路径。
-          # 四个主 feed 要有 5 个包以上；第三方 feed 可能只有 2~3 个包（easytier 就是 3 个），按至少 1 个判
           for f in $(grep -E '^src-' feeds.conf.default | awk '{print $2}'); do
             cnt=$(ls -1 "package/feeds/$f" 2>/dev/null | wc -l)
             echo "  - feed '$f': $cnt 个包"
@@ -346,36 +333,29 @@ jobs:
           done
           echo "[OK] feeds 均已安装"
 
-      # 处理仓库/官方 feed 里都没有的插件：从 GitHub 拉单个包目录塞进 package/
-      # 同一仓库被多个包引用时只 clone 一次，复用本地副本
       - name: 追加外部插件（可选）
         run: |
           set -euo pipefail
           cd "$BUILD_DIR/repo"
           [ -f packages.extra.conf ] || { echo "[i] 无 packages.extra.conf，跳过"; exit 0; }
           echo "[i] 读取 packages.extra.conf"
-
           clone_root="$BUILD_DIR/extpkg/repos"
           rm -rf "$clone_root"; mkdir -p "$clone_root"
           declare -A cloned=()
           repo_idx=0
-
           while IFS= read -r raw || [ -n "$raw" ]; do
             line="${raw%%#*}"
             line=$(printf '%s' "$line" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
             [ -z "$line" ] && continue
-
             set -- $line
             name="$1"; url="${2:-}"; sub="${3:-}"
             if [ -z "$url" ]; then
               echo "::error::行格式错误（需要: 包名 仓库地址 [包目录]）: $line"; exit 1
             fi
-
             ref=""
             case "$url" in
               *@*) ref="${url##*@}"; url="${url%@*}" ;;
             esac
-
             key="${url}@${ref}"
             if [ -z "${cloned[$key]:-}" ]; then
               dest="$clone_root/repo-$((repo_idx += 1))"
@@ -390,7 +370,6 @@ jobs:
               dest="${cloned[$key]}"
               echo "[i] 复用已克隆仓库: $url ${ref:+($ref)}"
             fi
-
             src="$dest"
             [ -n "$sub" ] && src="$dest/$sub"
             if [ ! -f "$src/Makefile" ]; then
@@ -399,7 +378,6 @@ jobs:
               find "$dest" -maxdepth 3 -name Makefile -printf '  %P\n' | head -20 || true
               exit 1
             fi
-
             echo "[i] $name <- $url ${ref:+($ref)}"
             rm -rf "package/$name"
             cp -a "$src" "package/$name"
@@ -412,7 +390,6 @@ jobs:
           done < packages.extra.conf
           echo "[OK] 外部插件已放入 package/（已按仓库复用 clone）"
 
-      # 仓库 prebuilt/<包名>/ 下的预编译包目录（含 Makefile 与 files/）直接拷进 package/
       - name: 追加预编译包（prebuilt/）
         run: |
           set -euo pipefail
@@ -436,7 +413,6 @@ jobs:
         run: |
           set -euo pipefail
           cd "$BUILD_DIR/repo"
-          # CONFIG_CCACHE 依赖 CONFIG_DEVEL，两行必须同时写入，否则 make defconfig 会静默清掉 CCACHE
           cat > .config <<EOF
           CONFIG_TARGET_zte=y
           CONFIG_TARGET_zte_zx279133=y
@@ -454,7 +430,6 @@ jobs:
         run: |
           set -euo pipefail
           cd "$BUILD_DIR/repo"
-
           conf_files=()
           [ -f plugins.conf ] && conf_files+=("plugins.conf")
           [ -f "plugins-${DEVICE}.conf" ] && conf_files+=("plugins-${DEVICE}.conf")
@@ -462,7 +437,6 @@ jobs:
             echo "[i] 没有 plugins.conf，保持默认配置"
             exit 0
           fi
-
           add_list=""
           del_list=""
           for cf in "${conf_files[@]}"; do
@@ -477,16 +451,13 @@ jobs:
               esac
             done < "$cf"
           done
-
           : > plugin-extra.config
           for n in $add_list; do echo "CONFIG_PACKAGE_${n}=y" >> plugin-extra.config; done
           for n in $del_list; do echo "CONFIG_PACKAGE_${n}=n" >> plugin-extra.config; done
           sort -u plugin-extra.config -o plugin-extra.config
-
           echo "=== 待应用 ==="; cat plugin-extra.config
           cat plugin-extra.config >> .config
           make defconfig
-
           rc=0
           for n in $add_list; do
             if ! grep -q "^CONFIG_PACKAGE_${n}=y" .config; then
@@ -503,7 +474,6 @@ jobs:
               echo "::warning::插件 '$n' 仍被启用（多半被其它包 select 强制），要关掉得改代码层"
             fi
           done
-
           echo "=== 当前启用的 LuCI 应用 ==="
           grep -oP '^CONFIG_PACKAGE_\Kluci-app-[a-z0-9-]+(?==y)' .config | sort | tr '\n' ' ' || true
           echo
@@ -515,8 +485,6 @@ jobs:
         run: |
           set -euo pipefail
           cd "$BUILD_DIR/repo"
-
-          # 时间戳只取一次：文件名、固件版本、Release tag 共用，避免跨分钟不一致
           STAMP=$(date +%y%m%d-%H%M)
           BASE=$(grep -m1 '^CONFIG_VERSION_NUMBER=' .config | cut -d= -f2- | tr -d '"' || true)
           if [ -z "$BASE" ]; then
@@ -524,10 +492,8 @@ jobs:
           fi
           [ -n "$BASE" ] || BASE=SNAPSHOT
           VERSION="${BASE}-${STAMP}"
-
           sed -i '/^CONFIG_VERSION_NUMBER=/d; /^CONFIG_VERSION_FILENAMES=/d' .config
           printf 'CONFIG_VERSION_NUMBER="%s"\nCONFIG_VERSION_FILENAMES=y\n' "$VERSION" >> .config
-
           echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
           echo "STAMP=${STAMP}" >> "$GITHUB_ENV"
           echo "[OK] 固件版本号 = ${VERSION}（同时写入文件名与 /etc/openwrt_release）"
@@ -536,30 +502,16 @@ jobs:
       - name: 写入品牌与版本描述
         if: ${{ !inputs.check_only }}
         env:
-          # 仓库标识：默认取当前仓库，改名或被人 fork 后会自动跟着变。
-          # 想固定成字面量就改成 REPO_SLUG: 'CheneyLaw/ZWRT-Build'
           REPO_SLUG: ${{ github.repository }}
         run: |
           set -euo pipefail
           cd "$BUILD_DIR/repo"
-
           RELEASE_TPL="package/base-files/files/etc/openwrt_release"
           [ -f "$RELEASE_TPL" ] || { echo "::error::找不到 $RELEASE_TPL"; exit 1; }
           [ -n "${REPO_SLUG:-}" ] || { echo "::error::REPO_SLUG 为空，无法写入仓库标识"; exit 1; }
-
-          # 描述行 = LuCI 概览页那一行「固件版本」：
-          #   ImmortalWrt 25.12-SNAPSHOT-261207-2107 · CheneyLaw/ZWRT-Build · r38499-009a677a43
-          # %D = 底包名；%V = CONFIG_VERSION_NUMBER（已含编译时间戳，和文件名完全一致）；
-          # %C = VERSION_CODE（源码 revision，如 r38499-009a677a43）。
-          # 全部用上游模板变量而不是写死字符串：版本号只有 .config 一个源头，不会两处打架。
-          # 既然要显示 commit，DISTRIB_REVISION 就不再置空，避免「字段为空但描述里有 commit」的自相矛盾。
           sed -i "s|^DISTRIB_DESCRIPTION=.*|DISTRIB_DESCRIPTION='%D %V · ${REPO_SLUG} · %C'|" "$RELEASE_TPL"
-
-          # 上游一旦改了模板（比如把 DISTRIB_DESCRIPTION 拆行或换变量），
-          # sed 会静默不生效，这里显式兜住
           grep -qF "DISTRIB_DESCRIPTION='%D %V · ${REPO_SLUG} · %C'" "$RELEASE_TPL" \
             || { echo "::error::openwrt_release 模板结构与预期不符，品牌描述没写进去"; cat "$RELEASE_TPL"; exit 1; }
-
           echo "[brand] 固件版本描述 = %D %V · ${REPO_SLUG} · %C"
 
       - name: 下载源码包
@@ -568,7 +520,6 @@ jobs:
           set -euo pipefail
           cd "$BUILD_DIR/repo"
           make download -j"$(nproc)" || make download -j1 V=s
-          # 清理下载失败留下的极小错误页/空文件，避免被 dl 缓存复用
           find dl -size -1024c -exec rm -f {} \;
 
       - name: 编译固件
@@ -580,12 +531,11 @@ jobs:
           mkdir -p "$CCACHE_DIR"
           ccache -z || true
           trap 'echo "===== ccache 命中率统计 ====="; ccache -s || true' EXIT
-          # PKG_GITBRANCH 置空：version.uc 的 branch 为空，状态栏前端自动过滤，不再追加 LuCI 分支后缀
           make -j"$(nproc)" PKG_GITBRANCH="" || make -j1 V=s PKG_GITBRANCH=""
 
       - name: 保存 dl + ccache 共享缓存
         if: ${{ success() && !inputs.check_only && matrix.device == needs.prepare.outputs.cache_saver }}
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: |
             /mnt/wrt/repo/dl
@@ -606,9 +556,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$BUILD_DIR/repo"
-          # 与「写入版本号」共用同一个时间戳；万一上一步没跑（不会发生，但兜一下）
           : "${STAMP:=$(date +%y%m%d-%H%M)}"
-
           mkdir -p upload
           shopt -s nullglob
           files=(bin/targets/zte/zx279133/*.bin bin/targets/zte/zx279133/*.itb)
@@ -616,8 +564,6 @@ jobs:
             echo "::error::未找到固件产物，编译可能未真正完成"; exit 1
           fi
           cp -v "${files[@]}" upload/
-          # 兜底：个别镜像规则不经过 IMG_PREFIX，文件名里没带版本号就补上去
-          # 注意：IMG_PREFIX 里的版本号经过 sanitize 转成小写，比较时必须忽略大小写
           VERSION_LC=$(printf '%s' "${VERSION}" | tr 'A-Z' 'a-z')
           for f in upload/*.bin upload/*.itb; do
             [ -f "$f" ] || continue
@@ -629,7 +575,6 @@ jobs:
                 ;;
             esac
           done
-
           for f in bin/targets/zte/zx279133/*.manifest bin/targets/zte/zx279133/*.sha256sums; do
             [ -f "$f" ] && cp -v "$f" upload/
           done
@@ -646,8 +591,6 @@ jobs:
         run: |
           set -euo pipefail
           cd "$BUILD_DIR/repo"
-
-          # ---------- 1) 管理入口：LAN IP 与 Web 端口 ----------
           LAN_IP=""
           PORT="80"
           if [ -f files/etc/config/network ]; then
@@ -659,26 +602,17 @@ jobs:
             L=$(grep -m1 'listen_http' files/etc/config/uhttpd | awk '{print $NF}' || true)
             [ -n "$L" ] && PORT="${L##*:}"
           fi
-
-          # ---------- 2) 账号 / 密码 ----------
           PW_DESC="空密码（首次登录时密码框留空即可，SSH 同样免密）"
           if [ -f files/etc/shadow ] && [ -n "$(grep -m1 '^root:' files/etc/shadow | cut -d: -f2)" ]; then
             PW_DESC="已设置自定义密码（公开仓库不显示明文，见 files/etc/shadow）"
           fi
-
-          # ---------- 3) 本次插件清单 ----------
           ENABLED=$(grep '^CONFIG_PACKAGE_.*=y' plugin-extra.config 2>/dev/null \
                     | sed 's/^CONFIG_PACKAGE_//; s/=y$//' | sort || true)
           LUCI_APP=$(grep -oP '^CONFIG_PACKAGE_\Kluci-app-[a-z0-9.-]+' .config | sort -u || true)
           LUCI_THEME=$(grep -oP '^CONFIG_PACKAGE_\Kluci-theme-[a-z0-9.-]+' .config | sort -u || true)
-          # 把多行列表压成 `a`、`b` 一行，正文更紧凑
           JOIN_E=$(printf '%s\n' "$ENABLED" | awk 'NF{printf "%s`%s`", (n++ ? "、" : ""), $0}')
           JOIN_L=$(printf '%s\n%s\n' "$LUCI_APP" "$LUCI_THEME" | awk 'NF{printf "%s`%s`", (n++ ? "、" : ""), $0}')
-
-          # ---------- 4) 完整包清单（作为附件，方便核对） ----------
           grep '^CONFIG_PACKAGE_.*=y' .config | sed 's/^CONFIG_PACKAGE_//; s/=y$//' | sort > "upload/packages-${DEVICE}.txt"
-
-          # ---------- 5) 写 Markdown ----------
           {
             echo "## ZWRT 固件 · ${DEVICE}"
             echo
@@ -730,8 +664,6 @@ jobs:
             echo
             echo "刷机有风险，务必确认机型匹配，并保留原厂固件备份；刷入后首次登录建议立刻修改密码。"
           } > upload/release-notes.md
-
-          # 排除 sha256sums.txt 自身并排序，先写 /tmp 再移动，避免自引用哈希
           ( cd upload && find . -maxdepth 1 -type f ! -name 'sha256sums.txt' -printf '%f\0' | LC_ALL=C sort -z | xargs -0 -r sha256sum > /tmp/sha256sums.txt )
           mv /tmp/sha256sums.txt upload/sha256sums.txt
           echo "--- 发布说明预览 ---"
@@ -739,7 +671,7 @@ jobs:
 
       - name: 上传 artifact
         if: ${{ !inputs.check_only }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: ZWRT-${{ matrix.device }}-${{ github.run_number }}
           path: /mnt/wrt/repo/upload/*
@@ -747,12 +679,9 @@ jobs:
           retention-days: 30
 
       - name: 创建 Release
-        # 手动勾了 release，或者本次是定时触发，都发 Release
         if: ${{ (inputs.release || github.event_name == 'schedule') && !inputs.check_only }}
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
-          # Latest 全局只有一个，多机型都抢会互相顶掉；
-          # 只让主力机型做 Latest，其余照常发但不占标记
           make_latest: ${{ matrix.device == 'zte_g7716v6' }}
           tag_name: ${{ matrix.device }}-${{ steps.collect.outputs.date }}
           name: ${{ matrix.device }} ${{ steps.collect.outputs.date }}
@@ -760,29 +689,24 @@ jobs:
           fail_on_unmatched_files: true
           body_path: /mnt/wrt/repo/upload/release-notes.md
 
-  # 编译结束后统一清理：每个机型保留最近几次（artifact / Release / dl 缓存）
   cleanup:
     name: 清理旧产物
     needs: [prepare, build]
-    # 必须带 !cancelled()：被取消的 run（如手动 run 跑着时把同时启动的定时 run 取消）
-    # 之前也会执行 always() 清理，会把另一个 run 刚发布的 Release 误删
     if: ${{ always() && !cancelled() && !inputs.check_only }}
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      # cleanup 没有 checkout，必须显式指定仓库，否则 gh release/cache 命令无法确定目标仓库
       GH_REPO: ${{ github.repository }}
       KEEP_ART: '5'
       KEEP_REL: '5'
-      # 共享 dl + ccache 缓存只留最近 1 份（单份约 3~5G，远低于 10G 仓库缓存上限）
       KEEP_CACHE: '1'
       DEVICES: ${{ needs.prepare.outputs.devices }}
     steps:
       - name: 每个机型只保留最近几次
         run: |
           set -uo pipefail
-          set +e   # 清理失败不影响主任务结论
+          set +e
           repo="${{ github.repository }}"
           devs=$(echo "$DEVICES" | tr -d '[]" ' | tr ',' ' ')
           if [ -z "${devs// /}" ]; then
@@ -791,9 +715,7 @@ jobs:
           fi
           echo "=== 保留 artifact ${KEEP_ART} / release ${KEEP_REL} / cache ${KEEP_CACHE} ==="
           echo "机型：$devs"
-
           ART=/tmp/art.tsv; REL=/tmp/rel.json; CAC=/tmp/cac.json
-          # --paginate 才不会只拿到第一页 100 条
           if ! gh api --paginate "repos/$repo/actions/artifacts?per_page=100" \
             -q '.artifacts[] | [.id, .name, .created_at] | @tsv' > "$ART"; then
             echo "::warning::获取 artifact 列表失败，跳过 artifact 清理"
@@ -807,17 +729,10 @@ jobs:
             echo "::warning::获取 Actions cache 列表失败，跳过 cache 清理"
             echo '[]' > "$CAC"
           fi
-
-          # Release 按 tag 反推所有出现过的机型，确保未在本次矩阵里的旧机型 Release 也能被清到最近 KEEP_REL 个
           rel_devs=$(jq -r '.[].tagName | select(test("-[0-9]{6}-[0-9]{4}$")) | sub("-[0-9]{6}-[0-9]{4}$"; "")' "$REL" | sort -u)
           all_devs=$(printf '%s\n%s\n' "$devs" "$rel_devs" | tr ' ' '\n' | sed '/^$/d' | sort -u | tr '\n' ' ')
-
           for dev in $all_devs; do
             echo "--- $dev ---"
-
-            # 1) artifact：名字形如 ZWRT-<device>-<run_number>
-            #    必须用锚定正则，不能用 startswith：
-            #    zte_zxslc-sr1010 是 zte_zxslc-sr1010-max 的前缀，会误删 Max 的产物
             awk -F'\t' -v p="^ZWRT-${dev}-[0-9]+$" '$2 ~ p {print $3"\t"$1}' "$ART" |
               sort -r | tail -n +$((KEEP_ART + 1)) | cut -f2 |
               while read -r id; do
@@ -826,10 +741,6 @@ jobs:
                 gh api -X DELETE "repos/$repo/actions/artifacts/$id" >/dev/null || \
                   echo "::warning::删除 artifact id=$id 失败"
               done
-
-            # 2) Release：tag 形如 <device>-<yymmdd-HHMM>，连 tag 一起删
-            #    不能按 createdAt 排序：实测多个 Release 的 createdAt 会完全相同，平局导致刚发布的新版本被当成旧版删掉；
-            #    改按 tag 自带的构建时间戳排序，保证永远保留最新的 KEEP_REL 个
             jq -r --arg re "^${dev}-[0-9]{6}-[0-9]{4}$" --argjson k "$KEEP_REL" \
               'map(select(.tagName | test($re)))
                | sort_by(.tagName | capture("-(?<ts>[0-9]{6}-[0-9]{4})$").ts)
@@ -840,10 +751,7 @@ jobs:
               gh release delete "$tag" --repo "$repo" --yes --cleanup-tag || \
                 echo "::warning::删除 release $tag 失败"
             done
-
           done
-
-          # 3) 共享 dl + ccache 缓存：key 形如 zwrt-shared-<run_id>-<run_attempt>，只留最近 KEEP_CACHE 份
           jq -r --arg re '^zwrt-shared-[0-9]+-[0-9]+$' --argjson k "$KEEP_CACHE" \
             'sort_by(.createdAt) | reverse | map(select(.key | test($re))) | .[$k:] | .[].id' "$CAC" |
           while read -r cid; do
@@ -852,8 +760,6 @@ jobs:
             gh cache delete "$cid" --repo "$repo" || \
               echo "::warning::删除共享 cache id=$cid 失败"
           done
-
-          # 4) 清理旧版按机型拆分的 dl-<device>-<run_id> / ccache-<device>-<run_id> 缓存（新流程已不再生成）
           jq -r 'sort_by(.createdAt) | reverse | map(select(.key | test("^(dl|ccache)-[a-z0-9_-]+-[0-9]+$"))) | .[].id' "$CAC" |
           while read -r cid; do
             [ -n "$cid" ] || continue
@@ -861,5 +767,4 @@ jobs:
             gh cache delete "$cid" --repo "$repo" || \
               echo "::warning::删除旧版 cache id=$cid 失败"
           done
-
           echo "[OK] 清理完成"
