@@ -103,7 +103,13 @@ ZWRT-Build/
 | | `dev_zte_zxslc-sr1010-max` | `zte_zxslc-sr1010-max` | ZTE ZXSLC SR1010 Max | sysupgrade + itb |
 
 定时构建编 `zte_g7716V6` 。
+上游已支持、本工作流暂未接入的机型
+以下机型上游 master 已提供 Device Profile，但尚未在 workflow_dispatch 中提供勾选项；需要时可按下方「接入一个新机型」加入：
 
+🟢 已验证：skyworth_sk-d840l（SK-D840L）、star_sg651h（SG651H）、skyworth_sk-d847n（SK-D847N）、zte_g7615a（G7615A，ZX279132）、zte_g7716v6（G7716V6）、cmdc_hx5-fm1pro（CMDC HX5-FM1Pro，ZX279132）、skyworth_sk-d849n-cm（SK-D849N CM）、cmcc_fxm6000（FXM6000）
+🟡 部分可用：zte_zxslc-sr7420（问天 BE7200 MAX / SR7420，需外部引导文件）、zte_zxhn-z500（ZXHN Z500，zx279128 独立目标）、zte_hx5_fm1pro（HX5-FM1Pro，ZX279132，需 BootWeb/第三方引导）、cmdc_dcmg150（DCMG150）
+🔵 测试中：skyworth_sk-d841n（SK-D841N）、zte_f7015mv3（F7015MV3）、zte_f7615tv3（F7615TV3）、skyworth_sk-d849l（SK-D849L）、zte_g7615tv2（G7615TV2）
+🧪 仅内存版（仅 initramfs.itb）：zte_g7611v2（G7611V2）、star_sg659hz（SG659HZ）、zte_g100s-17n3（G100S/G100P-17N3 512M 闪存版）、ruijie_t60g（Ruijie T60G，zx279131 独立目标）
 > **G7615 V1 已恢复 PCIe/Wi-Fi 与 `sysupgrade.bin`**：上游 `next` 在 2026-12-14/15 合入 `a89eb08`、`356d446`、`ce48c36` 等提交，重新启用设备树中的 `pcie0/pcie1/msi0/msi1/woe`（仅 `pcie2/msi2` 仍为 `disabled`），修复 ZX279132 冷启动 PCIe AXI 挂死、WAN DHCP/端口同步与 PVT hwmon，并默认装配原生 MT7916 Wi-Fi（`kmod-mt7915e`、`kmod-mt7916-firmware`、`wpad-openssl`、`zte-wlan-caldata`）与 `zte-meshd`/`luci-app-zmesh`。上游目前仍把 G7615 V1 标为测试/未实机验证机型，刷机前请确认能自行救砖。
 >
 > **带 Wi-Fi 的 PON 机型状态**：G7615AV5 已完成实机测试验收；F7615MV30 已实机验证刷机/Wi-Fi/USB，O5 待带纤实测；G7715V5 已实机验证持久化 NAND/PON/USB，Wi-Fi 7 QCN9224 仍待修复；其余带 Wi-Fi 机型（G7615、SK-D849N CU、F7615UV3b、F7615MV3、G7615V2）上游仍标测试/实机验证中。
