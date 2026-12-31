@@ -9,7 +9,7 @@ on:
   #   每天 21:07        '7 21 * * *'
   #   每 3 天           '7 21 */3 * *'
   #   每周一 21:07      '7 21 * * 1'
-  # 定时跑时用的是下面「默认被选中」的机型（当前默认仅 zte_g7716v6）
+  # 定时跑时用的是下面「默认被选中」的四台机型
   schedule:
     - cron: '7 21 * * *'
       timezone: "Asia/Shanghai"
@@ -17,28 +17,24 @@ on:
       timezone: "Asia/Shanghai"
   workflow_dispatch:
     inputs:
-      # ---------- 默认勾选：仅 G7716V6 ----------
-      dev_zte_g7716v6:
-        description: 'G7716V6'
-        type: boolean
-        default: true
-      # ---------- 其他光猫 ----------
+      # ---------- 默认勾选：这四台一次全编 ----------
       dev_star_sg350h:
         description: 'SG350H'
         type: boolean
-        default: false
+        default: true
       dev_zte_g7615:
         description: 'G7615'
         type: boolean
-        default: false
+        default: true
       dev_zte_f7005mv3:
         description: 'F7005MV3'
         type: boolean
-        default: false
+        default: true
       dev_zte_g7615av5:
         description: 'G7615AV5'
         type: boolean
-        default: false
+        default: true
+      # ---------- 其他光猫 ----------
       dev_zte_f7005tv3:
         description: 'F7005TV3'
         type: boolean
@@ -68,7 +64,7 @@ on:
         type: boolean
         default: false
       dev_zte_f7615mv3:
-        description: 'F7615MV3'
+        description: 'F7615MV3（仅 itb）'
         type: boolean
         default: false
       dev_zte_f7615mv30:
@@ -104,7 +100,7 @@ on:
         type: boolean
         default: false
       upstream_ref:
-        description: '上游 ref（留空用 vars.UPSTREAM_REF 或 master）'
+        description: '上游 ref（留空用 vars.UPSTREAM_REF 或 next）'
         required: false
         type: string
         default: ''
@@ -121,8 +117,8 @@ concurrency:
 
 jobs:
   # 先把勾选的机型汇总成一个矩阵
-  #   定时触发（inputs 全空）→ 回落到默认机型（zte_g7716v6）
-  #   手动触发但一个都没勾 → 直接报错，不再偷偷编默认机型
+  #   定时触发（inputs 全空）→ 回落到默认四台
+  #   手动触发但一个都没勾 → 直接报错，不再偷偷编默认四台
   prepare:
     name: 汇总机型
     runs-on: ubuntu-22.04
@@ -137,7 +133,6 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           RUN_NUMBER: ${{ github.run_number }}
-          D0: ${{ inputs.dev_zte_g7716v6 }}
           D1: ${{ inputs.dev_star_sg350h }}
           D2: ${{ inputs.dev_zte_f7005tv3 }}
           D3: ${{ inputs.dev_zte_f7005mv3 }}
@@ -158,7 +153,6 @@ jobs:
         run: |
           set -euo pipefail
           list=""
-          [ "$D0"  = "true" ] && list="$list zte_g7716v6"
           [ "$D1"  = "true" ] && list="$list star_sg350h"
           [ "$D2"  = "true" ] && list="$list zte_f7005tv3"
           [ "$D3"  = "true" ] && list="$list zte_f7005mv3"
@@ -177,13 +171,13 @@ jobs:
           [ "$D16" = "true" ] && list="$list zte_f7615mv3"
           [ "$D17" = "true" ] && list="$list zte_f7615mv30"
 
-          # 回落只对定时触发生效：手动触发全不勾是「没想好」，不是「要默认机型」
+          # 回落只对定时触发生效：手动触发全不勾是「没想好」，不是「要默认四台」
           if [ -z "${list// /}" ]; then
             if [ "$EVENT" = "schedule" ]; then
-              list="zte_g7716v6"
-              echo "[i] 定时触发，使用默认机型 zte_g7716v6"
+              list="star_sg350h zte_g7615 zte_f7005mv3 zte_g7615av5"
+              echo "[i] 定时触发，使用默认四台"
             else
-              echo "::error::一个机型都没勾。手动触发必须至少选一台（定时触发才会自动用默认机型）"
+              echo "::error::一个机型都没勾。手动触发必须至少选一台（定时触发才会自动用默认四台）"
               exit 1
             fi
           fi
@@ -219,7 +213,7 @@ jobs:
       BUILD_DIR: /mnt/wrt
       TZ: Asia/Shanghai
       UPSTREAM_REPO: fxfall/ZWRT
-      UPSTREAM_REF: ${{ inputs.upstream_ref || vars.UPSTREAM_REF || 'master' }}
+      UPSTREAM_REF: ${{ inputs.upstream_ref || vars.UPSTREAM_REF || 'next' }}
       # ccache 加速：按内容校验编译器，避免每次 runner 重建工具链导致 mtime 变化使缓存失效
       CCACHE_COMPILERCHECK: content
       CCACHE_SLOPPINESS: file_macro,locale,time_macros
@@ -346,6 +340,35 @@ jobs:
           done
           echo "[OK] feeds 均已安装"
 
+      # Rust 1.96.0 的 CI LLVM 预编译包可能返回 404；禁用下载，改为本地构建 LLVM
+      - name: 修复 Rust LLVM 下载 404
+        if: ${{ !inputs.check_only }}
+        run: |
+          set -euo pipefail
+          cd "$BUILD_DIR/repo"
+
+          rust_mk="feeds/packages/lang/rust/Makefile"
+          if [ ! -f "$rust_mk" ]; then
+            rust_mk="package/feeds/packages/rust/Makefile"
+          fi
+          if [ ! -f "$rust_mk" ]; then
+            echo "::warning::未找到 Rust feed Makefile，当前配置可能没有启用 Rust，跳过修复"
+            exit 0
+          fi
+
+          echo "[i] Rust Makefile: $rust_mk"
+          if grep -q -- '--set=llvm\.download-ci-llvm=true' "$rust_mk"; then
+            sed -i 's/--set=llvm\.download-ci-llvm=true/--set=llvm.download-ci-llvm=false/g' "$rust_mk"
+            echo "[OK] 已将 llvm.download-ci-llvm 改为 false（本地构建 LLVM）"
+          elif grep -q -- '--set=llvm\.download-ci-llvm=false' "$rust_mk"; then
+            echo "[OK] Rust 已禁用 CI LLVM 下载，无需修改"
+          else
+            echo "::error::Rust Makefile 中未找到 llvm.download-ci-llvm 配置，拒绝盲目修改"
+            grep -n -E 'HOST_CONFIGURE_ARGS|TARGET_CONFIGURE_ARGS|download-ci-llvm' "$rust_mk" || true
+            exit 1
+          fi
+          grep -n -- '--set=llvm.download-ci-llvm=' "$rust_mk"
+
       # 处理仓库/官方 feed 里都没有的插件：从 GitHub 拉单个包目录塞进 package/
       # 同一仓库被多个包引用时只 clone 一次，复用本地副本
       - name: 追加外部插件（可选）
@@ -437,30 +460,18 @@ jobs:
           set -euo pipefail
           cd "$BUILD_DIR/repo"
           # CONFIG_CCACHE 依赖 CONFIG_DEVEL，两行必须同时写入，否则 make defconfig 会静默清掉 CCACHE
-          # 上游 master 已把 ZX279132 拆成独立 subtarget（如 zte_g7615），
-          # 按机型的 Device profile 自动判断所属 subtarget，不能再写死 zx279133
-          SUBTARGET=$(find target/linux/zte/image -name '*.mk' -print0 | xargs -0 awk -v dev="$DEVICE" '
-            BEGIN { inblk=0; found=0 }
-            $0 ~ ("^define[[:space:]]+Device/" dev "[[:space:]]*$") { inblk=1; next }
-            inblk && /zx279132/ { found=1 }
-            inblk && /^endef/ { inblk=0 }
-            END { print (found ? "zx279132" : "zx279133") }
-          ')
-          echo "[i] 机型 ${DEVICE} -> subtarget ${SUBTARGET}"
-
           cat > .config <<EOF
           CONFIG_TARGET_zte=y
-          CONFIG_TARGET_zte_${SUBTARGET}=y
-          CONFIG_TARGET_zte_${SUBTARGET}_DEVICE_${DEVICE}=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_${DEVICE}=y
           CONFIG_LUCI_LANG_zh_Hans=y
           CONFIG_DEVEL=y
           CONFIG_CCACHE=y
           EOF
           make defconfig
-          grep -q "^CONFIG_TARGET_zte_${SUBTARGET}_DEVICE_${DEVICE}=y" .config \
+          grep -q "^CONFIG_TARGET_zte_zx279133_DEVICE_${DEVICE}=y" .config \
             || { echo "::error::机型 ${DEVICE} 未生效：名称拼错，或当前源码还没有这个机型（先 Sync fork）"; exit 1; }
-          echo "SUBTARGET=${SUBTARGET}" >> "$GITHUB_ENV"
-          echo "[OK] 机型: ${DEVICE}（${SUBTARGET}），默认包 $(grep -c '^CONFIG_PACKAGE_.*=y' .config) 个"
+          echo "[OK] 机型: ${DEVICE}，默认包 $(grep -c '^CONFIG_PACKAGE_.*=y' .config) 个"
 
       - name: 应用插件清单
         run: |
@@ -559,8 +570,16 @@ jobs:
           [ -f "$RELEASE_TPL" ] || { echo "::error::找不到 $RELEASE_TPL"; exit 1; }
           [ -n "${REPO_SLUG:-}" ] || { echo "::error::REPO_SLUG 为空，无法写入仓库标识"; exit 1; }
 
+          # 描述行 = LuCI 概览页那一行「固件版本」：
+          #   ImmortalWrt 25.12-SNAPSHOT-261207-2107 · CheneyLaw/ZWRT-Build · r38499-009a677a43
+          # %D = 底包名；%V = CONFIG_VERSION_NUMBER（已含编译时间戳，和文件名完全一致）；
+          # %C = VERSION_CODE（源码 revision，如 r38499-009a677a43）。
+          # 全部用上游模板变量而不是写死字符串：版本号只有 .config 一个源头，不会两处打架。
+          # 既然要显示 commit，DISTRIB_REVISION 就不再置空，避免「字段为空但描述里有 commit」的自相矛盾。
           sed -i "s|^DISTRIB_DESCRIPTION=.*|DISTRIB_DESCRIPTION='%D %V · ${REPO_SLUG} · %C'|" "$RELEASE_TPL"
 
+          # 上游一旦改了模板（比如把 DISTRIB_DESCRIPTION 拆行或换变量），
+          # sed 会静默不生效，这里显式兜住
           grep -qF "DISTRIB_DESCRIPTION='%D %V · ${REPO_SLUG} · %C'" "$RELEASE_TPL" \
             || { echo "::error::openwrt_release 模板结构与预期不符，品牌描述没写进去"; cat "$RELEASE_TPL"; exit 1; }
 
@@ -602,7 +621,7 @@ jobs:
           cd "$BUILD_DIR/repo"
           echo "=== df -h ==="; df -h / /mnt || true
           echo "=== du ==="; du -sh build_dir dl staging_dir bin 2>/dev/null || true
-          echo "=== 产物 ==="; find "bin/targets/zte/${SUBTARGET:-zx279133}" -maxdepth 1 -type f -printf '%s\t%p\n' 2>/dev/null | sort -n || true
+          echo "=== 产物 ==="; find bin/targets/zte/zx279133 -maxdepth 1 -type f -printf '%s\t%p\n' 2>/dev/null | sort -n || true
 
       - name: 收集产物
         if: ${{ !inputs.check_only }}
@@ -610,16 +629,18 @@ jobs:
         run: |
           set -euo pipefail
           cd "$BUILD_DIR/repo"
+          # 与「写入版本号」共用同一个时间戳；万一上一步没跑（不会发生，但兜一下）
           : "${STAMP:=$(date +%y%m%d-%H%M)}"
 
-          target_dir="bin/targets/zte/${SUBTARGET:?SUBTARGET 未设置}"
           mkdir -p upload
           shopt -s nullglob
-          files=("$target_dir"/*.bin "$target_dir"/*.itb)
+          files=(bin/targets/zte/zx279133/*.bin bin/targets/zte/zx279133/*.itb)
           if [ ${#files[@]} -eq 0 ]; then
             echo "::error::未找到固件产物，编译可能未真正完成"; exit 1
           fi
           cp -v "${files[@]}" upload/
+          # 兜底：个别镜像规则不经过 IMG_PREFIX，文件名里没带版本号就补上去
+          # 注意：IMG_PREFIX 里的版本号经过 sanitize 转成小写，比较时必须忽略大小写
           VERSION_LC=$(printf '%s' "${VERSION}" | tr 'A-Z' 'a-z')
           for f in upload/*.bin upload/*.itb; do
             [ -f "$f" ] || continue
@@ -632,7 +653,7 @@ jobs:
             esac
           done
 
-          for f in "$target_dir"/*.manifest "$target_dir"/*.sha256sums; do
+          for f in bin/targets/zte/zx279133/*.manifest bin/targets/zte/zx279133/*.sha256sums; do
             [ -f "$f" ] && cp -v "$f" upload/
           done
           cp .config "upload/config-${DEVICE}.txt"
@@ -649,6 +670,7 @@ jobs:
           set -euo pipefail
           cd "$BUILD_DIR/repo"
 
+          # ---------- 1) 管理入口：LAN IP 与 Web 端口 ----------
           LAN_IP=""
           PORT="80"
           if [ -f files/etc/config/network ]; then
@@ -661,20 +683,25 @@ jobs:
             [ -n "$L" ] && PORT="${L##*:}"
           fi
 
+          # ---------- 2) 账号 / 密码 ----------
           PW_DESC="空密码（首次登录时密码框留空即可，SSH 同样免密）"
           if [ -f files/etc/shadow ] && [ -n "$(grep -m1 '^root:' files/etc/shadow | cut -d: -f2)" ]; then
             PW_DESC="已设置自定义密码（公开仓库不显示明文，见 files/etc/shadow）"
           fi
 
+          # ---------- 3) 本次插件清单 ----------
           ENABLED=$(grep '^CONFIG_PACKAGE_.*=y' plugin-extra.config 2>/dev/null \
                     | sed 's/^CONFIG_PACKAGE_//; s/=y$//' | sort || true)
           LUCI_APP=$(grep -oP '^CONFIG_PACKAGE_\Kluci-app-[a-z0-9.-]+' .config | sort -u || true)
           LUCI_THEME=$(grep -oP '^CONFIG_PACKAGE_\Kluci-theme-[a-z0-9.-]+' .config | sort -u || true)
+          # 把多行列表压成 `a`、`b` 一行，正文更紧凑
           JOIN_E=$(printf '%s\n' "$ENABLED" | awk 'NF{printf "%s`%s`", (n++ ? "、" : ""), $0}')
           JOIN_L=$(printf '%s\n%s\n' "$LUCI_APP" "$LUCI_THEME" | awk 'NF{printf "%s`%s`", (n++ ? "、" : ""), $0}')
 
+          # ---------- 4) 完整包清单（作为附件，方便核对） ----------
           grep '^CONFIG_PACKAGE_.*=y' .config | sed 's/^CONFIG_PACKAGE_//; s/=y$//' | sort > "upload/packages-${DEVICE}.txt"
 
+          # ---------- 5) 写 Markdown ----------
           {
             echo "## ZWRT 固件 · ${DEVICE}"
             echo
@@ -707,18 +734,24 @@ jobs:
                 *)                       echo "- \`$(basename "$f")\`" ;;
               esac
             done
+            # G7615 V1 上游已恢复 PCIe/Wi-Fi 与 sysupgrade，但上游仍标注测试/未实机验证
             if [ "${DEVICE}" = "zte_g7615" ]; then
               echo
-              echo "> **G7615 V1 注意**：上游 \`master\` 已恢复 G7615 V1 的 PCIe/Wi-Fi 与 \`sysupgrade.bin\` 产出，修复了冷启动 PCIe AXI hang、WAN DHCP/端口同步与 PVT hwmon，并默认装配原生 MT7916 Wi-Fi（mt76）与 zte-meshd。上游目前仍将其标注为测试/未实机验证机型，刷机前请确认能自行救砖并保留原厂固件备份。"
+              echo "> **G7615 V1 注意**：上游 \`next\` 已恢复 G7615 V1 的 PCIe/Wi-Fi 与 \`sysupgrade.bin\` 产出，修复了冷启动 PCIe AXI hang、WAN DHCP/端口同步与 PVT hwmon，并默认装配原生 MT7916 Wi-Fi（mt76）与 zte-meshd。上游目前仍将其标注为测试/未实机验证机型，刷机前请确认能自行救砖并保留原厂固件备份。"
             fi
             if [ "${DEVICE}" = "zte_g7715v5" ]; then
               echo
               echo "> **G7715V5 注意**：本固件改用持久化 NAND UBI 布局（16 MiB kernel + 217 MiB UBI），会覆盖原厂 kernel2/rootfs2 等分区，已无原厂双系统后路，刷前务必备份原厂固件。Wi-Fi 7（QCN9224）驱动仍待上游修复。"
             fi
+            if [ "${DEVICE}" = "zte_f7615mv3" ]; then
+              echo
+              echo "> **F7615MV3 注意**：当前为 Stage-1，仅产出内存引导的 \`initramfs.itb\`，不生成 \`sysupgrade.bin\`，暂不适合直接刷入 NAND。"
+            fi
             echo
             echo "刷机有风险，务必确认机型匹配，并保留原厂固件备份；刷入后首次登录建议立刻修改密码。"
           } > upload/release-notes.md
 
+          # 排除 sha256sums.txt 自身并排序，先写 /tmp 再移动，避免自引用哈希
           ( cd upload && find . -maxdepth 1 -type f ! -name 'sha256sums.txt' -printf '%f\0' | LC_ALL=C sort -z | xargs -0 -r sha256sum > /tmp/sha256sums.txt )
           mv /tmp/sha256sums.txt upload/sha256sums.txt
           echo "--- 发布说明预览 ---"
@@ -734,10 +767,13 @@ jobs:
           retention-days: 30
 
       - name: 创建 Release
+        # 手动勾了 release，或者本次是定时触发，都发 Release
         if: ${{ (inputs.release || github.event_name == 'schedule') && !inputs.check_only }}
         uses: softprops/action-gh-release@v2
         with:
-          make_latest: ${{ matrix.device == 'zte_g7716v6' }}
+          # Latest 全局只有一个，多机型都抢会互相顶掉；
+          # 只让主力机型做 Latest，其余照常发但不占标记
+          make_latest: ${{ matrix.device == 'star_sg350h' }}
           tag_name: ${{ matrix.device }}-${{ steps.collect.outputs.date }}
           name: ${{ matrix.device }} ${{ steps.collect.outputs.date }}
           files: /mnt/wrt/repo/upload/*
@@ -748,21 +784,25 @@ jobs:
   cleanup:
     name: 清理旧产物
     needs: [prepare, build]
+    # 必须带 !cancelled()：被取消的 run（如手动 run 跑着时把同时启动的定时 run 取消）
+    # 之前也会执行 always() 清理，会把另一个 run 刚发布的 Release 误删
     if: ${{ always() && !cancelled() && !inputs.check_only }}
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # cleanup 没有 checkout，必须显式指定仓库，否则 gh release/cache 命令无法确定目标仓库
       GH_REPO: ${{ github.repository }}
       KEEP_ART: '5'
       KEEP_REL: '5'
+      # 共享 dl + ccache 缓存只留最近 1 份（单份约 3~5G，远低于 10G 仓库缓存上限）
       KEEP_CACHE: '1'
       DEVICES: ${{ needs.prepare.outputs.devices }}
     steps:
       - name: 每个机型只保留最近几次
         run: |
           set -uo pipefail
-          set +e
+          set +e   # 清理失败不影响主任务结论
           repo="${{ github.repository }}"
           devs=$(echo "$DEVICES" | tr -d '[]" ' | tr ',' ' ')
           if [ -z "${devs// /}" ]; then
@@ -773,6 +813,7 @@ jobs:
           echo "机型：$devs"
 
           ART=/tmp/art.tsv; REL=/tmp/rel.json; CAC=/tmp/cac.json
+          # --paginate 才不会只拿到第一页 100 条
           if ! gh api --paginate "repos/$repo/actions/artifacts?per_page=100" \
             -q '.artifacts[] | [.id, .name, .created_at] | @tsv' > "$ART"; then
             echo "::warning::获取 artifact 列表失败，跳过 artifact 清理"
@@ -787,12 +828,16 @@ jobs:
             echo '[]' > "$CAC"
           fi
 
+          # Release 按 tag 反推所有出现过的机型，确保未在本次矩阵里的旧机型 Release 也能被清到最近 KEEP_REL 个
           rel_devs=$(jq -r '.[].tagName | select(test("-[0-9]{6}-[0-9]{4}$")) | sub("-[0-9]{6}-[0-9]{4}$"; "")' "$REL" | sort -u)
           all_devs=$(printf '%s\n%s\n' "$devs" "$rel_devs" | tr ' ' '\n' | sed '/^$/d' | sort -u | tr '\n' ' ')
 
           for dev in $all_devs; do
             echo "--- $dev ---"
 
+            # 1) artifact：名字形如 ZWRT-<device>-<run_number>
+            #    必须用锚定正则，不能用 startswith：
+            #    zte_zxslc-sr1010 是 zte_zxslc-sr1010-max 的前缀，会误删 Max 的产物
             awk -F'\t' -v p="^ZWRT-${dev}-[0-9]+$" '$2 ~ p {print $3"\t"$1}' "$ART" |
               sort -r | tail -n +$((KEEP_ART + 1)) | cut -f2 |
               while read -r id; do
@@ -802,27 +847,40 @@ jobs:
                   echo "::warning::删除 artifact id=$id 失败"
               done
 
-            jq -r --arg d "$dev" '
-              [.[] | select(.tagName | startswith($d + "-") and test("-[0-9]{6}-[0-9]{4}$"))]
-              | sort_by(.createdAt) | reverse
-              | .['"$KEEP_REL"':][]
-              | .tagName
-            ' "$REL" | while read -r tag; do
+            # 2) Release：tag 形如 <device>-<yymmdd-HHMM>，连 tag 一起删
+            #    不能按 createdAt 排序：实测多个 Release 的 createdAt 会完全相同，平局导致刚发布的新版本被当成旧版删掉；
+            #    改按 tag 自带的构建时间戳排序，保证永远保留最新的 KEEP_REL 个
+            jq -r --arg re "^${dev}-[0-9]{6}-[0-9]{4}$" --argjson k "$KEEP_REL" \
+              'map(select(.tagName | test($re)))
+               | sort_by(.tagName | capture("-(?<ts>[0-9]{6}-[0-9]{4})$").ts)
+               | reverse | .[$k:] | .[].tagName' "$REL" |
+            while read -r tag; do
               [ -n "$tag" ] || continue
-              echo "  删 release tag=$tag"
-              gh release delete "$tag" --repo "$repo" --yes >/dev/null || \
+              echo "  删 release $tag"
+              gh release delete "$tag" --repo "$repo" --yes --cleanup-tag || \
                 echo "::warning::删除 release $tag 失败"
-              git push --repo "https://x-access-token:${GH_TOKEN}@github.com/${repo}.git" ":refs/tags/$tag" >/dev/null 2>&1 || true
             done
+
           done
 
-          jq -r '
-            sort_by(.createdAt) | reverse
-            | .['"$KEEP_CACHE"':][]
-            | .id
-          ' "$CAC" | while read -r cid; do
+          # 3) 共享 dl + ccache 缓存：key 形如 zwrt-shared-<run_id>-<run_attempt>，只留最近 KEEP_CACHE 份
+          jq -r --arg re '^zwrt-shared-[0-9]+-[0-9]+$' --argjson k "$KEEP_CACHE" \
+            'sort_by(.createdAt) | reverse | map(select(.key | test($re))) | .[$k:] | .[].id' "$CAC" |
+          while read -r cid; do
             [ -n "$cid" ] || continue
-            echo "  删 cache id=$cid"
-            gh cache delete "$cid" --repo "$repo" >/dev/null || \
-              echo "::warning::删除 cache $cid 失败"
+            echo "  删共享 cache id=$cid"
+            gh cache delete "$cid" --repo "$repo" || \
+              echo "::warning::删除共享 cache id=$cid 失败"
           done
+
+          # 4) 清理旧版按机型拆分的 dl-<device>-<run_id> / ccache-<device>-<run_id> 缓存（新流程已不再生成）
+          jq -r 'sort_by(.createdAt) | reverse | map(select(.key | test("^(dl|ccache)-[a-z0-9_-]+-[0-9]+$"))) | .[].id' "$CAC" |
+          while read -r cid; do
+            [ -n "$cid" ] || continue
+            echo "  删旧版 cache id=$cid"
+            gh cache delete "$cid" --repo "$repo" || \
+              echo "::warning::删除旧版 cache id=$cid 失败"
+          done
+
+          echo "[OK] 清理完成"
+
