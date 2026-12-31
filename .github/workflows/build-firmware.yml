@@ -9,7 +9,7 @@ on:
   #   每天 21:07        '7 21 * * *'
   #   每 3 天           '7 21 */3 * *'
   #   每周一 21:07      '7 21 * * 1'
-  # 定时跑时默认仅编译 G7616V6（zte_g7616v6）
+  # 定时跑时默认仅编译 g7716v6（zte_g7716v6）
   schedule:
     - cron: '7 21 * * *'
       timezone: "Asia/Shanghai"
@@ -17,9 +17,9 @@ on:
       timezone: "Asia/Shanghai"
   workflow_dispatch:
     inputs:
-      # ---------- 默认勾选：仅编译 G7616V6 ----------
-      dev_zte_g7616v6:
-        description: 'G7616V6'
+      # ---------- 默认勾选：仅编译 g7716v6 ----------
+      dev_zte_g7716v6:
+        description: 'g7716v6'
         type: boolean
         default: true
       # ---------- 历史默认四台（默认取消勾选，可按需手动勾选） ----------
@@ -122,7 +122,7 @@ concurrency:
 
 jobs:
   # 先把勾选的机型汇总成一个矩阵
-  #   定时触发（inputs 全空）→ 回落到默认仅编译 zte_g7616v6
+  #   定时触发（inputs 全空）→ 回落到默认仅编译 zte_g7716v6
   #   手动触发但一个都没勾 → 直接报错，不再偷偷编默认机型
   prepare:
     name: 汇总机型
@@ -138,7 +138,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           RUN_NUMBER: ${{ github.run_number }}
-          D_G7616V6: ${{ inputs.dev_zte_g7616v6 }}
+          D_g7716v6: ${{ inputs.dev_zte_g7716v6 }}
           D1: ${{ inputs.dev_star_sg350h }}
           D2: ${{ inputs.dev_zte_f7005tv3 }}
           D3: ${{ inputs.dev_zte_f7005mv3 }}
@@ -159,7 +159,7 @@ jobs:
         run: |
           set -euo pipefail
           list=""
-          [ "$D_G7616V6" = "true" ] && list="$list zte_g7616v6"
+          [ "$D_g7716v6" = "true" ] && list="$list zte_g7716v6"
           [ "$D1"  = "true" ] && list="$list star_sg350h"
           [ "$D2"  = "true" ] && list="$list zte_f7005tv3"
           [ "$D3"  = "true" ] && list="$list zte_f7005mv3"
@@ -181,10 +181,10 @@ jobs:
           # 回落只对定时触发生效：手动触发全不勾是「没想好」，不是「要默认机型」
           if [ -z "${list// /}" ]; then
             if [ "$EVENT" = "schedule" ]; then
-              list="zte_g7616v6"
-              echo "[i] 定时触发，默认仅编译 zte_g7616v6"
+              list="zte_g7716v6"
+              echo "[i] 定时触发，默认仅编译 zte_g7716v6"
             else
-              echo "::error::一个机型都没勾。手动触发必须至少选一台（定时触发才会自动默认编译 zte_g7616v6）"
+              echo "::error::一个机型都没勾。手动触发必须至少选一台（定时触发才会自动默认编译 zte_g7716v6）"
               exit 1
             fi
           fi
@@ -692,9 +692,9 @@ jobs:
                 *)                       echo "- \`$(basename "$f")\`" ;;
               esac
             done
-            if [ "${DEVICE}" = "zte_g7616v6" ]; then
+            if [ "${DEVICE}" = "zte_g7716v6" ]; then
               echo
-              echo "> **G7616V6 注意**：请确认上游 \`${UPSTREAM_REPO}\`（\`${UPSTREAM_REF}\`）已包含 \`zte_g7616v6\` 对应分区/驱动与刷机说明，刷机前务必备份原厂固件及关键分区。"
+              echo "> **g7716v6 注意**：请确认上游 \`${UPSTREAM_REPO}\`（\`${UPSTREAM_REF}\`）已包含 \`zte_g7716v6\` 对应分区/驱动与刷机说明，刷机前务必备份原厂固件及关键分区。"
             fi
             if [ "${DEVICE}" = "zte_g7615" ]; then
               echo
@@ -726,7 +726,7 @@ jobs:
         if: ${{ (inputs.release || github.event_name == 'schedule') && !inputs.check_only }}
         uses: softprops/action-gh-release@v2
         with:
-          make_latest: ${{ matrix.device == 'zte_g7616v6' }}
+          make_latest: ${{ matrix.device == 'zte_g7716v6' }}
           tag_name: ${{ matrix.device }}-${{ steps.collect.outputs.date }}
           name: ${{ matrix.device }} ${{ steps.collect.outputs.date }}
           files: /mnt/wrt/repo/upload/*
