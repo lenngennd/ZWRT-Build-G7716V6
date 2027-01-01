@@ -821,3 +821,4 @@ jobs:
               echo "::warning::删除 cache id=$cid 失败"
           done
 
+          echo "[OK] 清理完成"
